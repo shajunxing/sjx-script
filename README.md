@@ -6,21 +6,31 @@
 
 ## 使用方法
 
-从 <https://github.com/shajunxing/sjx-script/releases> 下载，包含 windows 和 linux （可选）可执行程序。
+项目是纯 c 的，构建系统是我自己的 <https://github.com/shajunxing/sjx-make> ，把 bin 目录添加到 PATH 环境变量里，然后打开 smake.conf ，如果在 linux 下面编译，按需调整 cc_opts_posix 和 ld_opts_posix ，然后执行 `smake` 即可编译。
 
-创建文本文件 hello.js ，内容为 `print("hello");` ，执行 `js hello.js` ，就能看到输出。
+新建文本文件 hello.js ，内容为 `print("hello");` ，执行 `js hello.js` ，就能看到输出。
 
-如果不愿公开源代码，可执行 `jsc hello.js` 将其编译，生成汇编文件 hello.asm.txt 和字节码文件 hello.bin.txt 。可用 `jse hello.bin.txt` 执行字节码文件。
+如果不愿公开源代码，可执行 `js -c hello.js` 将其编译，生成汇编文件 hello.s 和字节码文件 hello.bin 。可用 `js -b hello.bin` 执行字节码文件。
 
-在 hello.js 中增加一行 `throw "boom";` ，再次执行 `js hello.js` ，可观察到错误文件名和行号。编译后的字节码文件同样也可观察到。如果想进一步隐藏源代码信息，打开 hello.bin.txt ，删除其中的 `line mapping` 和 `file names` 两段，再次执行 `jse hello.bin.txt` ，可发现文件名和行号不再显示。
+在 hello.js 中增加一行 `throw "boom";` ，再次执行 `js hello.js` ，可观察到错误文件名和行号。编译后的字节码文件同样也可观察到。如果想进一步隐藏源代码信息，用文本编辑器打开 hello.bin ，删除其中的 `line mapping` 和 `file names` 两段，再次执行，可发现文件名和行号不再显示。
 
-执行 `jsrepl` 可进入交互式环境。
+不带任何参数执行 `js` 可进入交互式环境。
 
 ![repl](REPL.png)
 
+可使用 `js -h` 查看解释器帮助，以及在交互式环境里使用 `/h` 查看帮助。
+
+## 源文件结构
+
+源代码由多行语句组成，大部分语句以分号 `;` 结尾。
+
+文件第一行可以是 shebang 格式，即 `#!` 开头的，遵循 posix 约定。
+
+紧接着 shebang （如果有的话）可以有预处理指令 `#include "源文件"` ，作用类似 c 语言。该指令只允许出现在文件开头，可以多条指令，每条指令一行，之间允许空行，但不允许有注释。文件名/文件路径不支持转义符，可使用绝对路径或相对路径，如果是相对路径，那么首先与其所在源文件的所在目录拼接定位，再跟 PATH 环境变量挨个拼接定位。
+
 ## 变量和值
 
-标识符以字母或 `_` 开头，中间只能包含字母、数字或 `_` 。
+标识符以字母或下划线开头，中间只能包含字母、数字或下划线。
 
 变量以标识符命名，变量定义语句格式 `let 变量名;` ，赋值语句 `变量名 = 值;` ，可以在定义同时赋值 `let 变量名 = 值` ，如果不赋值，默认 `null` 。
 
@@ -70,10 +80,10 @@
 - 都是 `null` 则相等；
 - 都是布尔值，同为 `true` 或 `false` 则相等；
 - 都是数字，做浮点值比较；
-- 都是字符串，用 c 的 strcmp 比较；
+- 都是字符串，用自然排序函数 strcmp_nat() 比较，与 sort() 保持一致；
 - 都是其它类型，只有指向同一值才相等，而非比较内容。
 
-数字支持所有关系和数值运算符。字符串支持所有关系运算符和连接操作 `+` ，用 c 的 strcmp 比较大小。
+数字支持所有关系和数值运算符。字符串支持所有关系运算符和连接操作 `+` 。规则同 `== !=` 。
 
 `typeof` 返回数值/表达式的字符串形式的类型，分别是 `null boolean number` `string` `array` `object` `function`。
 
@@ -82,8 +92,6 @@
 展开语法 `...数组` 将数组所有成员拎出来，由另一个数组或作为参数由另一个函数接收，例如 `let a = [1, 2, 3]` ，那么 `[...a, 4]` 相当于 `[1, 2, 3, 4]` ， `foo(0, ...a)` 相当于 `foo(0, 1, 2, 3)` 。
 
 ## 语句
-
-大部分语句以分号 `;` 结尾。源代码由多行语句组成，首行可以是 shebang 格式，即 `#!` 开头的，遵循 posix 约定。
 
 块语句 `{}` 自身是语句，内部可以包含多个语句。
 
@@ -188,7 +196,11 @@ print(f.qux()); // 可以看到val的值被成功修改
 
 ```
 function foo() {
-    foo(); // 跟lua不一样，变量定义时，在运行时解析右值之前会预先创建值为null的变量，所以函数闭包可以正确包含自己，而无需先行定义
+    /*
+    跟lua不一样，变量定义时，在运行时解析右值之前会预先创建值为null的变量，所以函数闭包可以正确包含自己，而无需先行定义
+    副作用是：变量->函数->闭包->变量 形成循环引用，可以把函数变量赋值为 null 以拆掉循环链、或者使用 gc() 清除。
+    */
+    foo(); 
 }
 foo();
 ```
@@ -208,15 +220,17 @@ foo();
 
 所以引擎也提供标记清除算法 `gc()` 函数供程序手动调用，该函数同时也释放所有缓存。标记清除算法是比较耗时的，一般而言，编码时候应该尽量避免循环引用。
 
-## 内置函数库
+## 二进制库
 
-命名规则：
+二进制库指的是用 c 语言开发的包含值和函数的库，函数原型为： `struct result 函数名(struct vm *pvm, uint8_t argc, struct value **argv)` 。可分为包含在解释器里的标准库和独立 .dll .so 的第三方库。
 
-- 最常用的，取用最常用的名称，例如控制台输入和输出 `input` `print`；
-- 单一特征的，匹配单个 windows / posix 命令或 c 标准库 / unistd 函数的，例如 `cd`、`md` 和 `rd`，使用最简短的，同时也可以提高执行速度；
-- 非单一特征的，自定义名称。
+库分预加载的和手动加载的：预加载的在解释器启动就自动加载到全局作用域了；手动加载的使用import函数，import函数可以加载内置库 `import(库名)`，也就是跟解释器编译在一起的库，也可以加载外置库 `import(文件名)`，就是独立的.dll .so 文件，文件名可使用绝对路径或相对路径，如果使用相对路径，先从进程映像（可执行程序）位置，再从 PATH 环境变量搜寻 ，另外import函数导入的变量存在于当前作用域，会随着局部作用域的退出而消失。
 
-参数和返回值记法：
+外置库为了最大程度简化跟操作系统共享库加载/卸载机制的匹配，创建每个c_function变量都会 dlopen / LoadLibrary 增加引用计数， c_function变量释放的时候会自动调用 destructor减少引用计数，这样一旦引用计数归零共享库显然就自动卸载了。
+
+对于必须通过脚本间接传递，但无需在脚本里解读的、复杂结构的、需要生命周期管理的二进制c库内部数据，分配的内存、句柄、上下文等，可以使用c_data类型的值，它被回收的时候会判断 c_data.data 如果不是 NULL， 就调用绑定的 destructor，如果同时又需要手动生命周期管理（比如 FILE * ，虽然不会很多），需要注意关闭后务必把 c_data.data 设置为NULL。
+
+以下列出解释器内置的所有变量和函数，其中的参数和返回值记法如下：
 
 - -: 空值，无返回值的函数实际上返回空值
 - b: 布尔值
@@ -225,40 +239,51 @@ foo();
 - (): 函数
 - []: 数组，或可选参数
 - {}: 对象
+- ?: c_data 类型，用户无需关心其内容
 - *: 任意类型
 - /: 多种类型或名字分隔符
 - ...: 不限参数
 
-一般地，如果函数参数数量少于定义或参数类型与定义不符，会抛出错误。函数执行期间遇到错误也会抛出。
+一般地，如果函数参数数量少于定义或参数类型与定义不符，会抛出错误，多余的参数一般会被忽略。与c同名函数如果执行期间遇到错误也会抛出异常，而非返回代表错误的值比如null。
+
+### 预加载的
 
 |定义|描述|
 |-|-|
 |n argc|同c语言|
 |[s ...] argv|同c语言|
+|s os|操作系统名，`nt`或`unix`|
+|import(s ...)|加载不定数量的库|
+|s input(s prompt)|同c语言 `readline` ，终端输入|
+|print(* ...)|终端输出不定数量值的字符串呈现，空格分隔，结束后换行|
 
-输入输出：
+
+### 内置的
+
+stdio，类似c语言同名库，包含基本的文本输入输出，约定文本都是utf8编码
 
 |定义|描述|
 |-|-|
-|n stdin|同c语言|
-|n stdout|同c语言|
-|n stderr|同c语言|
-|n fclose(n fp)|同c语言|
-|n fcloseall()|同c语言|
-|n fopen(s path, s mode)|同c语言|
-|n fprintf(n fp, s fmt, * ...)|同c语言，支持的格式有 `f F e E g G s p`|
-|s fread(n fp)|类似c语言，读取文件所有内容|
-|s freadline(n fp)|读取文件一行，如果读完则返回 `null` |
-|freadlines(n fp, (s line))|按行读取文件，并把每一行作为参数调用回调函数|
-|s fwrite(n fp, s content)|类似c语言，写文件|
-|s input(s prompt)|同c语言 `readline` ，终端输入|
-|n pclose(n fp)|同c语言|
-|n popen(s cmd, s type)|同c语言|
-|print(* ...)|终端输出不定数量值的字符串呈现，空格分隔，结束后换行|
-|n printf(s fmt, * ...)|同c语言，参数描述同上|
+|fclose(? fp)|同c语言|
+|~~n fcloseall()~~|~~非标准，musl不支持~~|
+|? fopen(s path, s mode)|同c语言，返回c_data包装的文件指针。因为我的脚本引擎主要面向utf8文本，所以不支持二进制模式|
+|n fprintf(? fp, s fmt, * ...)|同c语言，返回写入的字节数，支持的格式有 `f F e E g G s p`|
+|s fread(? fp)|类似c语言，读取文件所有内容|
+|s freadline(? fp)|读取文件一行，如果读完则返回 `null` |
+|~~freadlines(? fp, (s line))~~|~~按行读取文件，并把每一行作为参数调用回调函数~~|
+|n fwrite(? fp, s content)|类似c语言，返回写入的字节数|
+|~~n printf(s fmt, * ...)~~|~~同c语言，参数描述同上~~|
 |s sprintf(s fmt, * ...)|类似c语言，返回格式化后的字符串，参数描述同上|
+|? stdin()|返回stdin，只返回不设置|
+|? stdout()|返回stdout，只返回不设置|
+|? stderr()|返回stderr，只返回不设置|
+|n SEEK_SET|同c语言|
+|n SEEK_CUR|同c语言|
+|n SEEK_END|同c语言|
+|fseek(? fp, n offset, n whence)|同c语言|
+|n ftell(? fp)|同c语言|
 
-语言：
+stdlib，语言级别功能的扩充，能用函数实现的，就不扩充语法
 
 |定义|描述|
 |-|-|
@@ -273,6 +298,7 @@ foo();
 |* pop([* ...] arr)|删除并返回数组最后一个成员|
 |push([* ...] arr, * val)|把数值加到数组末尾|
 |* reduce([* ...] arr, * (* lhs, * rhs))|初始返回值为 `null`。对于数组的每一个成员，如果是第一个，则替换返回值；否则以返回值和成员作为参数调用回调函数，用它的返回值替代返回值|
+|s replace(s str, s old, s new)|字符串替换|
 |[* ...] sort([* ...] arr)|按照以下规则对数组排序，已排序的数组同时也是返回值：1、如果类型不同，那么依照前面章节介绍数值类型的顺序；2、`boolean` 类型 `false` 小于 `true` ；3、 `string` 自然排序；4、`array` 或 `object` 按长度排序|
 |[s ...] split(s str, [s sep])|分割字符串。如果不指定分隔符，那么返回数组里只有原字符串一个成员；如果分隔符为空字符串，那么字符串会被拆成单个字符|
 |b startswith(s str, s sub, s ...)|判断字符串是否以任意一个字串开头|
@@ -281,8 +307,10 @@ foo();
 |s tostring(* val)|返回数值的字符串呈现|
 |s toupper(s str)|使用c的 `toupper` 将字符串转换为大写|
 |s urlescape(s str)|依据rfc3986为保留字符做转义|
+|s tojson(* val)|返回数值的json呈现|
+|* fromjson(s jstr)|把json字符串转为数值|
 
-数学：
+math，数学函数
 
 |定义|描述|
 |-|-|
@@ -292,31 +320,58 @@ foo();
 |n round(n val)|同c语言|
 |n trunc(n val)|同c语言|
 
-操作系统：
+os，操作系统通用功能
 
 |定义|描述|
 |-|-|
-|s os|`windows` 或 `posix`|
-|s pathsep|`\` 或 `/`|
+|~~s os~~|~~`windows` 或 `posix`~~|
+|~~s pathsep~~|~~`\` 或 `/`~~|
 |n F_OK| `access` 参数|
 |n R_OK| `access` 参数|
 |n W_OK| `access` 参数|
-|n X_OK| `access` 参数|
+|n X_OK| `access` 参数（posix only）|
+|n NAME_MAX| 文件名和环境变量名的最大长度，一般为 255|
+|n PATH_MAX| 路径的最大长度，一般为 4096|
+|n CMDLINE_MAX| 命令行和环境变量值的最大长度，一般为 32767|
 |b access(s path, n mode)|同posix|
-|s basename(s path)|同posix|
-|cd(s path)|同posix `chdir`|
+|~~s basename(s path)~~|~~同posix~~|
+|chdir(s path)|同posix|
 |n clock()|同c语言, 返回秒数表示的进程时间|
 |s ctime(n time)|同c语言，参数为unix epoch，也就是utc 1970-01-01 00:00:00 +0000至今的秒数|
-|s cwd()|同posix `getcwd`|
-|s dirname(s path)|同posix|
+|s getcwd()|同posix|
+|~~s dirname(s path)~~|~~同posix~~|
+|n errno(-/n e)|设置（可选）和返回 errno 的值|
 |exit(n status)|同c语言，参数会强制转换为整数|
-|ls(s dir, cb(s fname, b isdir))|遍历目录，为每一个子目录和文件调用回调函数|
-|md(s path)|同posix `mkdir`|
-|rd(s path)|同posix `rmdir`|
-|rm(s path)|同posix `remove`|
+|listdir(s dir, cb(s fname, b isdir))|遍历目录，为每一个子目录和文件调用回调函数|
+|mkdir(s path)|同posix|
+|rmdir(s path)|同posix|
+|remove(s path)|同posix|
 |sleep(n timeout)|睡眠指定秒数|
-|spawn(s ...)|创建进程，参数相当于 `execvp` 的第二个参数展开|
 |{} stat(s path)|同posix，返回值包含 `size` `atime` `ctime` `mtime` `uid` `gid` 这些键|
-|n system(s cmd)|同c语言|
 |n time()|类似c语言但是高精度，返回 unix epoch|
 |touch(s path)|同posix|
+|-/s getenv(s name)|同posix，不存在的返回null|
+|setenv(s name, s value)|类似posix，设置 null 值意为删除|
+|s realpath(s path)|同posix|
+|s normpath(s path)|去除path里的冗余部分|
+|[s, s] splitpath(s path)|将path分割为dirname和basename两部分，注意basename未必是文件名|
+|s joinpath(s path1, s path2, s ...)|用路径分隔符组合多个path|
+|s pathfind(s path, s envpath)|在路径格式的环境变量值（注意不是变量名）里按realpath规则搜索|
+|~~n system(s exe, s args)~~|~~类似c语言，但不再调用sh或cmd.exe，第一个参数是可执行程序的绝对路径，第二个参数是命令行，其中只有双引号有特殊含义：双引号括住的部分不再按空格拆分，括住部分内部可用两个连续双引号表示一个双引号~~|
+|ET_FILE|endpoint()参数type，表示该endpoint是文件|
+|ET_PIPE|endpoint()参数type，表示该endpoint是管道。管道可以先后作为两个spawn函数的参数，用于连接两个子进程的输入输出，也可以用getfp函数转换成文件指针读写|
+|? endpoint(n type, s filename, s mode)|创建endpoint结构体，其指针以c_data类型返回，用于spawn函数的第3、4、5参数。如果是文件类型，那么需要填写第2、3参数，同fopen；如果是管道类型，则2、3参数无需填写|
+|? spawn(s exe, s args, ? ein, ? eout, ? eerr)|创建子进程，第1个参数是可执行程序名，可以包含相对路径或绝对路径，将依次从当前进程映像路径、PATH环境变量定位；第2个参数是参数，其中的转义规则是：双引号括住的部分不再按空格拆分、括住部分内部可用两个连续双引号表示一个双引号、除双引号外没有别的转义符号。第3、4、5参数是用endpoint结构体表示的进程标准输入、输出、错误，如果是null则默认继承父进程的|
+|n waitpid(? pid)|等待子进程结束，返回子进程exit code|
+|? getfp(? ep)|从endpoint里面获得文件指针，可用在文件io系列函数里|
+
+nt，windows操作系统专有的功能
+
+|定义|描述|
+|-|-|
+
+
+unix，posix兼容操作系统专有的功能
+
+|定义|描述|
+|-|-|
