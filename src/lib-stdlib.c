@@ -9,6 +9,7 @@ You should have received a copy of the GNU General Public License along with thi
 */
 
 #include "compiler.h"
+#include "json.h"
 #include "lib.h"
 #include "re.h"
 
@@ -480,7 +481,7 @@ static struct value *parse_value(struct vm *pvm, struct lexer *plx, struct token
                 trace("Incomplete token string");
                 goto failed;
             }
-            unesc = memuesc(ptok->start + 1, ptok->len - 2, &unlen);
+            unesc = json_unescape(ptok->start + 1, ptok->len - 2, &unlen);
             pv = alloc_string(pvm, unesc, unlen);
             free(unesc);
             advance();
@@ -525,7 +526,7 @@ static struct value *parse_value(struct vm *pvm, struct lexer *plx, struct token
                     advance();
                     struct value *pe = parse_value(pvm, plx, ptok);
                     if (!pe) goto failed;
-                    unesc = memuesc(s, slen, &unlen);
+                    unesc = json_unescape(s, slen, &unlen);
                     put_to_object_value_s(pvm, pv, unesc, unlen, pe);
                     free(unesc);
                     if (ptok->type == tok_comma) {
@@ -578,7 +579,8 @@ static void value_to_json(struct string *pstring, struct value *pv) {
             printf_to_string(pstring, "%g", pv->body.number);
             break;
         case vt_string:
-            char *esc = memesc(pv->body.string.base, pv->body.string.length);
+            size_t esclen = 0;
+            char *esc = json_escape(pv->body.string.base, pv->body.string.length, &esclen);
             puts_to_string(pstring, "\"");
             puts_to_string(pstring, esc);
             puts_to_string(pstring, "\"");

@@ -221,8 +221,9 @@ import("stdlib");
 // let obj = {"tree": "foo"};
 // print(obj.tree);
 
-replace("hello world, hello C", "hello", "hi")::print();
-replace("aabbcc", "bb", "")::print();
-replace("aaaa", "aa", "b")::print();
-replace("123456", "78", "9")::print();
-(99999999999999)::tostring()::print();
+// replace("hello world, hello C", "hello", "hi")::print();
+// replace("aabbcc", "bb", "")::print();
+// replace("aaaa", "aa", "b")::print();
+// replace("123456", "78", "9")::print();
+
+// (99999999999999)::tostring()::print();
