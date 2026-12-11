@@ -11,23 +11,29 @@ You should have received a copy of the GNU General Public License along with thi
 /* written by chatgpt, see c-tests/src/json-string.c */
 
 #include "json.h"
+#include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 /*
- * JSON 字符串转义和反转义。
+ * JSON 字符串转义与反转义。
  *
- * 输入不包含 JSON 字符串外围的双引号，均按 len 读取。
+ * 输入、输出均为 UTF-8 C 字符串，不包含 JSON 外围双引号。
+ * 输入按 len 读取，len 不包含末尾 '\0'。
  * 返回值由 malloc/realloc 分配，调用者负责 free。
- * 返回缓冲区额外以 '\0' 结尾；*out_len 不包含这个结束符。
+ * 成功时 *out_len 是输出字节数，不包含末尾 '\0'。
+ * 失败时返回 NULL，*out_len 置 0，并设置 errno。
  *
- * json_escape：
- *   输入必须是合法 UTF-8；实际的 NUL 字节会转成 \u0000。
+ * 不允许字符串内容中出现 byte 0：
+ *   json_escape 遇到输入中的实际 '\0' 会失败。
+ *   json_unescape 遇到 JSON 转义序列 \u0000 也会失败。
  *
- * json_unescape：
- *   只接受合法 JSON 字符串内容；\u0000 会变成实际 NUL。
- *   直接出现在输入中的控制字节（包括 NUL）会被拒绝。
+ * errno：
+ *   EINVAL    参数错误、非法 JSON 转义或不允许的 NUL。
+ *   EILSEQ    非法或不完整的 UTF-8。
+ *   ENOMEM    内存分配失败。
+ *   EOVERFLOW 缓冲区长度计算溢出。
  */
 
 struct json_buf {
@@ -36,13 +42,15 @@ struct json_buf {
     size_t cap;
 };
 
-/* 追加 len 个字节，并始终保留一个尾部 NUL。 */
+/* 追加数据，并保证末尾始终有 '\0'。 */
 static int json_append(struct json_buf *b, const char *s, size_t len)
 {
     size_t need, cap;
     char *p;
-    if (b->len == SIZE_MAX || len > SIZE_MAX - b->len - 1)
+    if (b->len == SIZE_MAX || len > SIZE_MAX - b->len - 1) {
+        errno = EOVERFLOW;
         return 0;
+    }
     need = b->len + len + 1;
     if (need > b->cap) {
         cap = b->cap ? b->cap : 64;
@@ -54,8 +62,10 @@ static int json_append(struct json_buf *b, const char *s, size_t len)
             cap *= 2;
         }
         p = realloc(b->data, cap);
-        if (!p)
+        if (!p) {
+            errno = ENOMEM;
             return 0;
+        }
         b->data = p;
         b->cap = cap;
     }
@@ -63,6 +73,20 @@ static int json_append(struct json_buf *b, const char *s, size_t len)
         memcpy(b->data + b->len, s, len);
     b->len += len;
     b->data[b->len] = '\0';
+    return 1;
+}
+
+/* 确保空结果也返回一个有效的空字符串。 */
+static int json_finish(struct json_buf *b)
+{
+    if (!b->data) {
+        b->data = malloc(1);
+        if (!b->data) {
+            errno = ENOMEM;
+            return 0;
+        }
+        b->data[0] = '\0';
+    }
     return 1;
 }
 
@@ -77,7 +101,8 @@ static size_t json_utf8_decode(const unsigned char *s, size_t len,
     if (s[0] < 0x80) {
         *cp = s[0];
         return 1;
-    } else if (s[0] >= 0xC2 && s[0] <= 0xDF) {
+    }
+    if (s[0] >= 0xC2 && s[0] <= 0xDF) {
         c = s[0] & 0x1F;
         n = 2;
     } else if (s[0] >= 0xE0 && s[0] <= 0xEF) {
@@ -136,7 +161,7 @@ static size_t json_utf8_encode(uint32_t cp, char out[4])
     return 0;
 }
 
-/* 解析恰好 4 个十六进制数字。 */
+/* 解析 4 位十六进制数。 */
 static int json_hex4(const char *s, uint32_t *value)
 {
     uint32_t n = 0;
@@ -156,24 +181,26 @@ static int json_hex4(const char *s, uint32_t *value)
 }
 
 /*
- * 将 UTF-8 输入转义为 JSON 字符串内容，不添加外围双引号。
- *
- * 引号、反斜杠和控制字符会被转义。
- * 其他合法 UTF-8 字符保持原样。
+ * 将 UTF-8 C 字符串转义为 JSON 字符串内容。
+ * 不添加外围双引号。
  */
 char *json_escape(const char *s, size_t len, size_t *out_len)
 {
     static const char hex[] = "0123456789ABCDEF";
     struct json_buf b = {0};
     char tmp[6];
-    if (!out_len)
+    if (!out_len || (!s && len)) {
+        errno = EINVAL;
         return NULL;
+    }
     *out_len = 0;
-    if (!s && len)
-        return NULL;
     for (size_t i = 0; i < len;) {
         unsigned char c = (unsigned char)s[i];
         const char *escaped = NULL;
+        if (c == 0) {
+            errno = EINVAL;
+            goto error;
+        }
         switch (c) {
             case '"': escaped = "\\\""; break;
             case '\\': escaped = "\\\\"; break;
@@ -205,17 +232,17 @@ char *json_escape(const char *s, size_t len, size_t *out_len)
             uint32_t cp;
             size_t n = json_utf8_decode((const unsigned char *)s + i,
                 len - i, &cp);
-            if (!n || !json_append(&b, s + i, n))
+            if (!n) {
+                errno = EILSEQ;
+                goto error;
+            }
+            if (!json_append(&b, s + i, n))
                 goto error;
             i += n;
         }
     }
-    if (!b.data) {
-        b.data = malloc(1);
-        if (!b.data)
-            return NULL;
-        b.data[0] = '\0';
-    }
+    if (!json_finish(&b))
+        goto error;
     *out_len = b.len;
     return b.data;
 error:
@@ -224,24 +251,26 @@ error:
 }
 
 /*
- * 将 JSON 字符串内容反转义为 UTF-8，不接受外围双引号。
+ * 将 JSON 字符串内容反转义为 UTF-8 C 字符串。
+ * 不接受外围双引号。
  *
- * 支持 JSON 标准转义序列和 Unicode 代理对。
- * 未转义的控制字符（0x00 - 0x1F）一律拒绝。
+ * 支持标准 JSON 转义序列和 Unicode 代理对。
+ * 未转义控制字符、未转义双引号及 \u0000 均拒绝。
  */
 char *json_unescape(const char *s, size_t len, size_t *out_len)
 {
     struct json_buf b = {0};
-    if (!out_len)
+    if (!out_len || (!s && len)) {
+        errno = EINVAL;
         return NULL;
+    }
     *out_len = 0;
-    if (!s && len)
-        return NULL;
     for (size_t i = 0; i < len;) {
         unsigned char c = (unsigned char)s[i];
-        /* JSON 原文禁止出现未转义的 U+0000 至 U+001F。 */
-        if (c < 0x20)
+        if (c < 0x20 || c == '"') {
+            errno = EINVAL;
             goto error;
+        }
         if (c != '\\') {
             if (c < 0x80) {
                 if (!json_append(&b, s + i, 1))
@@ -251,14 +280,20 @@ char *json_unescape(const char *s, size_t len, size_t *out_len)
                 uint32_t cp;
                 size_t n = json_utf8_decode((const unsigned char *)s + i,
                     len - i, &cp);
-                if (!n || !json_append(&b, s + i, n))
+                if (!n) {
+                    errno = EILSEQ;
+                    goto error;
+                }
+                if (!json_append(&b, s + i, n))
                     goto error;
                 i += n;
             }
             continue;
         }
-        if (++i >= len)
+        if (++i >= len) {
+            errno = EINVAL;
             goto error;
+        }
         char ch;
         switch (s[i]) {
             case '"': ch = '"'; break;
@@ -273,40 +308,52 @@ char *json_unescape(const char *s, size_t len, size_t *out_len)
                 uint32_t cp;
                 char tmp[4];
                 size_t n;
-                if (len - i < 5 || !json_hex4(s + i + 1, &cp))
+                if (len - i < 5 || !json_hex4(s + i + 1, &cp)) {
+                    errno = EINVAL;
                     goto error;
+                }
                 i += 5;
+                /* 普通 C 字符串不允许 NUL。 */
+                if (cp == 0) {
+                    errno = EINVAL;
+                    goto error;
+                }
+                /* 高代理项必须紧跟一个低代理项。 */
                 if (cp >= 0xD800 && cp <= 0xDBFF) {
                     uint32_t low;
                     if (len - i < 6 ||
                         s[i] != '\\' || s[i + 1] != 'u' ||
                         !json_hex4(s + i + 2, &low) ||
-                        low < 0xDC00 || low > 0xDFFF)
+                        low < 0xDC00 || low > 0xDFFF) {
+                        errno = EINVAL;
                         goto error;
+                    }
                     cp = 0x10000 + ((cp - 0xD800) << 10)
                         + (low - 0xDC00);
                     i += 6;
                 } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                    errno = EINVAL;
                     goto error;
                 }
                 n = json_utf8_encode(cp, tmp);
-                if (!n || !json_append(&b, tmp, n))
+                if (!n) {
+                    errno = EINVAL;
+                    goto error;
+                }
+                if (!json_append(&b, tmp, n))
                     goto error;
                 continue;
             }
             default:
+                errno = EINVAL;
                 goto error;
         }
         if (!json_append(&b, &ch, 1))
             goto error;
         i++;
     }
-    if (!b.data) {
-        b.data = malloc(1);
-        if (!b.data)
-            return NULL;
-        b.data[0] = '\0';
-    }
+    if (!json_finish(&b))
+        goto error;
     *out_len = b.len;
     return b.data;
 error:

@@ -227,3 +227,24 @@ import("stdlib");
 // replace("123456", "78", "9")::print();
 
 // (99999999999999)::tostring()::print();
+
+/* 测试 json 字符串含 byte 0 的情况 */
+
+// {
+//     try {
+//         let s = "Hello\0World";
+//         s::length()::print();
+//         s::tojson()::print();
+//     } catch (e) {
+//         e::print();
+//     }
+// }
+
+for (;;) {
+    let s = "{\"Hello\\u0000World\":\"Hello\\u0000World\"}";
+    try {
+        s::fromjson()::print();
+    } catch (e) {
+        e::print();
+    }
+}

@@ -482,6 +482,7 @@ static struct value *parse_value(struct vm *pvm, struct lexer *plx, struct token
                 goto failed;
             }
             unesc = json_unescape(ptok->start + 1, ptok->len - 2, &unlen);
+            if (!unesc) goto failed;
             pv = alloc_string(pvm, unesc, unlen);
             free(unesc);
             advance();
@@ -527,6 +528,7 @@ static struct value *parse_value(struct vm *pvm, struct lexer *plx, struct token
                     struct value *pe = parse_value(pvm, plx, ptok);
                     if (!pe) goto failed;
                     unesc = json_unescape(s, slen, &unlen);
+                    if (!unesc) { reap_value(pvm, pe); goto failed; }
                     put_to_object_value_s(pvm, pv, unesc, unlen, pe);
                     free(unesc);
                     if (ptok->type == tok_comma) {
@@ -567,7 +569,7 @@ static struct result c_fromjson(struct vm *pvm, uint8_t argc, struct value **arg
     return success(pv);
 }
 
-static void value_to_json(struct string *pstring, struct value *pv) {
+static bool value_to_json(struct string *pstring, struct value *pv) {
     switch (pv->body.type) {
         case vt_null:
             puts_to_string(pstring, "null");
@@ -581,6 +583,7 @@ static void value_to_json(struct string *pstring, struct value *pv) {
         case vt_string:
             size_t esclen = 0;
             char *esc = json_escape(pv->body.string.base, pv->body.string.length, &esclen);
+            if (!esc) return false;
             puts_to_string(pstring, "\"");
             puts_to_string(pstring, esc);
             puts_to_string(pstring, "\"");
@@ -593,7 +596,7 @@ static void value_to_json(struct string *pstring, struct value *pv) {
                     puts_to_string(pstring, ",");
                 }
                 if (*ppv) { /* array may have hole (NULL pointer) */
-                    value_to_json(pstring, *ppv);
+                    if (!value_to_json(pstring, *ppv)) return false;
                 }
             });
             puts_to_string(pstring, "]");
@@ -606,9 +609,9 @@ static void value_to_json(struct string *pstring, struct value *pv) {
                     puts_to_string(pstring, ",");
                 }
                 struct obj_entry *poe = (struct obj_entry *)p;
-                value_to_json(pstring, poe->pk);
+                if (!value_to_json(pstring, poe->pk)) return false;
                 puts_to_string(pstring, ":");
-                value_to_json(pstring, poe->pv);
+                if (!value_to_json(pstring, poe->pv)) return false;
                 i++;
             });
             puts_to_string(pstring, "}");
@@ -616,12 +619,16 @@ static void value_to_json(struct string *pstring, struct value *pv) {
         default:
             break;
     }
+    return true;
 }
 
 static struct result c_tojson(struct vm *pvm, uint8_t argc, struct value **argv) {
     if (argc < 1) return failure_einval(pvm);
     struct string s = alloc_empty_string(0);
-    value_to_json(&s, argv[0]);
+    if (!value_to_json(&s, argv[0])) {
+        free_list(&s);
+        return failure_posix(pvm);
+    }
     struct value *pv = alloc_sz(pvm, s.base);
     free_list(&s);
     return success(pv);
